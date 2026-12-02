@@ -1,7 +1,7 @@
 ﻿{
   "name": "Tatsukini-Neon-Text-Spectrum",
   "id": "tatsukini-neon-text-spectrum",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "apiVersion": 2,
   "entry": "index.js",
   "description": "文字轮廓频谱：文字画成粗描边字形，沿字形边缘长出频谱刺，整段文字由频谱构成；像素块观感，跟随模块尺寸缩放，可复制多份。",

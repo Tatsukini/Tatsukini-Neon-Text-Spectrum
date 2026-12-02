@@ -20,8 +20,35 @@ function dbToNorm(db, floor = -92) {
   return clamp((db - floor) / -floor, 0, 1);
 }
 
+/**
+ * 自适应归一化：不同版本的频谱数组可能是 dB（负值，-100~-10），
+ * 也可能是线性幅度（0~1）。写死 dB 的话线性数组会全判成 0，
+ * 结果就是「刺不动」——这里按数组实际量程自适应。
+ */
+function makeNormalizer(arr) {
+  let min = Infinity;
+  let max = -Infinity;
+  const step = Math.max(1, Math.floor(arr.length / 256));
+  for (let i = 1; i < arr.length; i += step) {
+    const v = Number(arr[i]);
+    if (!Number.isFinite(v)) continue;
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return () => 0;
+  // dB 模式：量程通常是 -100 ~ -10；线性模式：0 ~ 1
+  const isDb = min < -1;
+  const lo = isDb ? min : 0;
+  const hi = isDb ? Math.max(max, min + 6) : Math.max(max, 1e-4);
+  const span = Math.max(1e-4, hi - lo);
+  return (v) => {
+    if (!Number.isFinite(v)) return 0;
+    return clamp((v - lo) / span, 0, 1);
+  };
+}
+
 /** 按位置比例取频谱能量，bin 之间线性插值。 */
-function energyAt(frame, t) {
+function energyAt(frame, t, norm) {
   const left = frame?.freqL || frame?.freq || null;
   const right = frame?.freqR || null;
   if (!left || !left.length) return 0;
@@ -32,13 +59,15 @@ function energyAt(frame, t) {
   const i0 = Math.floor(at);
   const i1 = Math.min(left.length - 1, i0 + 1);
   const frac = at - i0;
-  const mix = (arr) => {
-    const a = dbToNorm(arr[clamp(i0, 0, arr.length - 1)]);
-    const b = dbToNorm(arr[clamp(i1, 0, arr.length - 1)]);
-    return a + (b - a) * frac;
-  };
-  const l = mix(left);
-  const r = right && right.length ? mix(right) : l;
+  const normL = norm || makeNormalizer(left);
+  const normR = right && right.length ? makeNormalizer(right) : normL;
+  const a = normL(left[clamp(i0, 0, left.length - 1)]);
+  const b = normL(left[clamp(i1, 0, left.length - 1)]);
+  const l = a + (b - a) * frac;
+  if (!right || !right.length) return clamp(l, 0, 1);
+  const c = normR(right[clamp(i0, 0, right.length - 1)]);
+  const d = normR(right[clamp(i1, 0, right.length - 1)]);
+  const r = c + (d - c) * frac;
   return clamp((l + r) * 0.5, 0, 1);
 }
 
@@ -95,6 +124,99 @@ function buildMask(cache, text, size, weight, strokeRatio) {
  * 每条射线最多保留 maxHits 个交点（外圈、内圈各一个），
  * 每个交点附带该处的法线方向。
  */
+/**
+ * Marching squares：把二值掩膜矢量化成一条条有序闭合轮廓。
+ * 每个格子按 4 个角点的 0/1 情况生成 0–2 条线段，再按端点拼接成环。
+ * 这样拿到的是顺时针/逆时针有序点列，外圈与字腔各成一条独立环。
+ */
+function traceLoops(mask, dim) {
+  const at = (x, y) => (x < 0 || y < 0 || x >= dim || y >= dim ? 0 : mask[y * dim + x]);
+  const segs = [];
+  const mid = (x, y) => [x, y];
+  for (let y = 0; y < dim - 1; y += 1) {
+    for (let x = 0; x < dim - 1; x += 1) {
+      const tl = at(x, y);
+      const tr = at(x + 1, y);
+      const br = at(x + 1, y + 1);
+      const bl = at(x, y + 1);
+      const code = tl | (tr << 1) | (br << 2) | (bl << 3);
+      if (code === 0 || code === 15) continue;
+      const top = mid(x + 0.5, y);
+      const right = mid(x + 1, y + 0.5);
+      const bottom = mid(x + 0.5, y + 1);
+      const left = mid(x, y + 0.5);
+      const push = (a, b) => segs.push([a, b]);
+      switch (code) {
+        case 1: case 14: push(left, top); break;
+        case 2: case 13: push(top, right); break;
+        case 3: case 12: push(left, right); break;
+        case 4: case 11: push(right, bottom); break;
+        case 6: case 9: push(top, bottom); break;
+        case 7: case 8: push(left, bottom); break;
+        case 5: push(left, top); push(right, bottom); break;
+        case 10: push(top, right); push(left, bottom); break;
+        default: break;
+      }
+    }
+  }
+
+  // 按端点拼环
+  const keyOf = (p) => `${p[0]},${p[1]}`;
+  const map = new Map();
+  segs.forEach((seg, i) => {
+    for (const p of seg) {
+      const k = keyOf(p);
+      if (!map.has(k)) map.set(k, []);
+      map.get(k).push(i);
+    }
+  });
+  const used = new Uint8Array(segs.length);
+  const loops = [];
+  for (let i = 0; i < segs.length; i += 1) {
+    if (used[i]) continue;
+    const loop = [];
+    let current = i;
+    let point = segs[i][0];
+    for (let guard = 0; guard < segs.length * 2; guard += 1) {
+      used[current] = 1;
+      loop.push(point);
+      const seg = segs[current];
+      const next = keyOf(seg[0]) === keyOf(point) ? seg[1] : seg[0];
+      point = next;
+      const candidates = map.get(keyOf(point)) || [];
+      const follow = candidates.find((idx) => !used[idx]);
+      if (follow === undefined) break;
+      current = follow;
+    }
+    if (loop.length > 12) loops.push(loop);
+  }
+  return loops;
+}
+
+/** 按弧长把闭合环重采样成均匀分布的 n 个点。 */
+function resampleLoop(loop, n) {
+  const pts = loop.concat([loop[0]]);
+  const lengths = [0];
+  let total = 0;
+  for (let i = 1; i < pts.length; i += 1) {
+    total += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    lengths.push(total);
+  }
+  if (total < 1e-3) return [];
+  const out = [];
+  let cursor = 0;
+  for (let k = 0; k < n; k += 1) {
+    const target = (k / n) * total;
+    while (cursor < lengths.length - 2 && lengths[cursor + 1] < target) cursor += 1;
+    const span = Math.max(1e-6, lengths[cursor + 1] - lengths[cursor]);
+    const f = (target - lengths[cursor]) / span;
+    const a = pts[cursor];
+    const b = pts[cursor + 1];
+    out.push([a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f]);
+  }
+  return out;
+}
+
 function buildContour(cache, maskData, rays, maxHits) {
   const key = `${rays}|${maxHits}|${cache.key}`;
   if (cache.contourKey === key) return cache.contour;
@@ -102,53 +224,64 @@ function buildContour(cache, maskData, rays, maxHits) {
   const { mask, dim, minX, maxX, minY, maxY } = maskData;
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
-  const maxR = Math.hypot(dim, dim) / 2;
+  const loops = traceLoops(mask, dim);
   const at = (x, y) => {
     if (x < 0 || y < 0 || x >= dim || y >= dim) return 0;
     return mask[(y | 0) * dim + (x | 0)];
   };
+
+  // 面积最大的环是外轮廓，其余是字腔
+  const areas = loops.map((loop) => {
+    let area = 0;
+    for (let k = 0; k < loop.length; k += 1) {
+      const a = loop[k];
+      const b = loop[(k + 1) % loop.length];
+      area += a[0] * b[1] - b[0] * a[1];
+    }
+    return Math.abs(area) / 2;
+  });
+  const outerIndex = areas.indexOf(Math.max(...areas, 0));
+
   const points = [];
-
-  for (let r = 0; r < rays; r += 1) {
-    const angle = (r / rays) * TAU - Math.PI / 2;
-    const dx = Math.cos(angle);
-    const dy = Math.sin(angle);
-    let prev = at(cx, cy);
-    let hits = 0;
-    for (let rad = 1; rad < maxR && hits < maxHits; rad += 1) {
-      const x = cx + dx * rad;
-      const y = cy + dy * rad;
-      const cur = at(x, y);
-      if (cur !== prev) {
-        const gx = -at(x - 1, y - 1) - 2 * at(x - 1, y) - at(x - 1, y + 1)
-          + at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1);
-        const gy = -at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1)
-          + at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1);
-        const len = Math.hypot(gx, gy);
-        let nx = len > 1e-4 ? -gx / len : dx;
-        let ny = len > 1e-4 ? -gy / len : dy;
-        // 法线必须指向字形外：沿法线走 2px 若还在字内，就翻转
-        if (at(x + nx * 2, y + ny * 2)) {
-          nx = -nx;
-          ny = -ny;
-        }
-        points.push({ x: x - cx, y: y - cy, nx, ny, t: r / rays, ring: hits, outer: false });
-        hits += 1;
+  const perLoop = Math.max(48, Math.round(rays / Math.max(1, Math.min(loops.length, 4))));
+  loops.forEach((loop, li) => {
+    if (li > 3) return;
+    const sampled = resampleLoop(loop, perLoop);
+    if (!sampled.length) return;
+    const isOuter = li === outerIndex;
+    for (let k = 0; k < sampled.length; k += 1) {
+      const prev = sampled[(k - 1 + sampled.length) % sampled.length];
+      const next = sampled[(k + 1) % sampled.length];
+      const tx = next[0] - prev[0];
+      const ty = next[1] - prev[1];
+      const tl = Math.hypot(tx, ty) || 1;
+      let nx = ty / tl;
+      let ny = -tx / tl;
+      // 法线必须指向字形外：沿法线走 2px 还在字内就翻转
+      if (at(sampled[k][0] + nx * 2, sampled[k][1] + ny * 2)) {
+        nx = -nx;
+        ny = -ny;
       }
-      prev = cur;
+      points.push({
+        x: sampled[k][0] - cx,
+        y: sampled[k][1] - cy,
+        nx,
+        ny,
+        t: k / sampled.length,
+        outer: isOuter,
+      });
     }
-    // 每条射线的最后一个交点才是字的真实外轮廓
-    for (let k = points.length - 1; k >= 0; k -= 1) {
-      if (points[k].t === r / rays) { points[k].outer = true; break; }
-    }
-  }
+  });
 
-  const contour = { points, span: Math.max(maxX - minX, maxY - minY) / 2, dim };
+  const contour = {
+    points,
+    span: Math.max(maxX - minX, maxY - minY) / 2,
+    dim,
+  };
   cache.contourKey = key;
   cache.contour = contour;
   return contour;
 }
-
 export async function activate(context) {
   context.registerModule({
     id: 'textSpectrum',
@@ -176,7 +309,7 @@ export async function activate(context) {
       { key: 'alpha', label: '不透明度', type: 'range', min: 10, max: 100, step: 1, default: 96, unit: '%' },
       { key: 'color', label: '刺颜色', type: 'color', default: '#FFFFFF' },
       { key: 'showGlyph', label: '显示字形本体（实心轮廓）', type: 'toggle', default: true },
-      { key: 'innerSpikes', label: '内圈也长刺', type: 'toggle', default: true },
+      { key: 'innerSpikes', label: '字腔也长刺', type: 'toggle', default: false },
       { key: 'pixelated', label: '像素块观感（阶梯状）', type: 'toggle', default: true },
     ],
     draw(ctx, mod, body, frame, st) {
@@ -211,6 +344,7 @@ export async function activate(context) {
       const cosR = Math.cos(rotate);
       const sinR = Math.sin(rotate);
 
+      const norm = makeNormalizer(frame?.freqL || frame?.freq || []);
       if (!st.values || st.values.length !== points.length) st.values = new Float32Array(points.length);
       const values = st.values;
 
@@ -234,7 +368,7 @@ export async function activate(context) {
         if (!innerSpikes && !p.outer) continue;
         // 非外轮廓（字腔边缘）的刺压短，避免糊成第二个字
         const ringScale = p.outer ? 1 : 0.28;
-        const target = energyAt(frame, p.t);
+        const target = energyAt(frame, p.t, norm);
         values[i] += (target - values[i]) * (1 - smooth);
         const v = values[i];
         // 内圈的刺短一些，否则会挤在字腔里糊成一团
