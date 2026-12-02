@@ -259,6 +259,7 @@ function buildContour(cache, maskData, rays, maxHits) {
     const sampled = resampleLoop(loops[loopIndex], perLoop);
     if (!sampled.length) return;
     const isOuter = loopIndex === outerIndex;
+    const loopRadius = Math.sqrt(Math.max(1, areas[loopIndex]) / Math.PI);
     for (let k = 0; k < sampled.length; k += 1) {
       const prev = sampled[(k - 1 + sampled.length) % sampled.length];
       const next = sampled[(k + 1) % sampled.length];
@@ -283,6 +284,8 @@ function buildContour(cache, maskData, rays, maxHits) {
         ny,
         t: k / sampled.length,
         outer: isOuter,
+        // 该环的等效半径，用来限制内圈柱子别把孔洞填死
+        loopRadius,
       });
     }
   });
@@ -389,7 +392,8 @@ export async function activate(context) {
         const target = energyAt(frame, tRepeat, norm);
         values[i] += (target - values[i]) * (1 - smooth);
         const v = values[i];
-        const len = (spikeFloor + v * spikeMax) * ringScale;
+        const cap = p.outer ? spikeMax : Math.min(spikeMax, p.loopRadius * 0.55);
+        const len = spikeFloor + ((v * cap * ringScale) || 0);
 
         const px = p.x * scale;
         const py = p.y * scale;
