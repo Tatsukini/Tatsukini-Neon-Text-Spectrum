@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Tatsukini
+﻿// Copyright (C) 2026 Tatsukini
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Tatsukini-Neon-Text-Spectrum — 文字轮廓频谱。
@@ -92,7 +92,9 @@ function buildMask(cache, text, size, weight, strokeRatio) {
   g.lineWidth = Math.max(1, size * strokeRatio);
   g.strokeStyle = '#fff';
   g.fillStyle = '#fff';
-  // 只描边不填充：字形是空心的粗环，中间那圈留出来才是参考图的样子
+  // 先填实字形，再用细描边加粗一点点 —— 这样掩膜就是『实心字母 + 孔洞』，
+  // 轮廓正好是字母的外形，不会像纯描边那样出现内外两条平行边。
+  g.fillText(text, dim / 2, dim / 2);
   g.strokeText(text, dim / 2, dim / 2);
 
   const img = g.getImageData(0, 0, dim, dim).data;
@@ -246,8 +248,8 @@ function buildContour(cache, maskData, rays, maxHits) {
   const maxArea = order.length ? order[0].area : 0;
   // 只保留足够大的环：默认最多两圈（外轮廓 + 字腔），太小的一律当噪点
   const keep = order
-    .filter((item) => item.area >= Math.max(1, maxArea * 0.04))
-    .slice(0, 2)
+    .filter((item) => item.area >= Math.max(1, maxArea * 0.08))
+    .slice(0, 6)
     .map((item) => item.index);
   const outerIndex = keep.length ? keep[0] : -1;
 
@@ -265,8 +267,12 @@ function buildContour(cache, maskData, rays, maxHits) {
       const tl = Math.hypot(tx, ty) || 1;
       let nx = ty / tl;
       let ny = -tx / tl;
-      // 法线必须指向字形外：沿法线走 2px 还在字内就翻转
-      if (at(sampled[k][0] + nx * 2, sampled[k][1] + ny * 2)) {
+      // 法线必须指向字形外：两侧各探 3px，只有外侧是空才是有效法线；
+      // 两侧都在字内说明这里笔画太薄，方向不可靠，跳过不画。
+      const outPos = at(sampled[k][0] + nx * 3, sampled[k][1] + ny * 3);
+      const outNeg = at(sampled[k][0] - nx * 3, sampled[k][1] - ny * 3);
+      if (outPos && outNeg) continue;
+      if (outPos) {
         nx = -nx;
         ny = -ny;
       }
@@ -306,7 +312,7 @@ export async function activate(context) {
       { key: 'text', label: '文字', type: 'text', default: '0', maxLength: 16 },
       { key: 'textSize', label: '字号（px）', type: 'range', min: 40, max: 420, step: 4, default: 300, unit: 'px' },
       { key: 'weight', label: '字重', type: 'select', options: [['400', '400 · 常规'], ['600', '600 · 半粗'], ['700', '700 · 粗'], ['900', '900 · 特粗']], default: '900' },
-      { key: 'strokeRatio', label: '描边粗细（相对字号）', type: 'range', min: 0.02, max: 0.2, step: 0.005, default: 0.06, unit: '' },
+      { key: 'strokeRatio', label: '描边粗细（相对字号）', type: 'range', min: 0.005, max: 0.12, step: 0.005, default: 0.02, unit: '' },
       { key: 'rays', label: '射线数量（刺的密度）', type: 'range', min: 120, max: 1600, step: 20, default: 1100, unit: '' },
       { key: 'maxHits', label: '每条射线最多取几个圈', type: 'range', min: 1, max: 4, step: 1, default: 4, unit: '' },
       { key: 'spikeMax', label: '刺长上限（占画布 %）', type: 'range', min: 1, max: 30, step: 1, default: 10, unit: '%' },
@@ -316,7 +322,7 @@ export async function activate(context) {
       { key: 'rotate', label: '旋转（度）', type: 'range', min: -180, max: 180, step: 1, default: 0, unit: '°' },
       { key: 'alpha', label: '不透明度', type: 'range', min: 10, max: 100, step: 1, default: 96, unit: '%' },
       { key: 'color', label: '刺颜色', type: 'color', default: '#FFFFFF' },
-      { key: 'showGlyph', label: '额外填充字形本体（默认关闭：只留频谱本身）', type: 'toggle', default: false },
+      { key: 'showGlyph', label: '填充字形本体（关掉只剩频谱）', type: 'toggle', default: true },
       { key: 'innerSpikes', label: '内圈（字腔）也长刺', type: 'toggle', default: true },
       { key: 'repeat', label: '频谱重复段数（围着字形铺几遍）', type: 'range', min: 1, max: 24, step: 1, default: 6, unit: '' },
     ],
@@ -326,7 +332,7 @@ export async function activate(context) {
       const text = String(o.text ?? '0').slice(0, 16) || '0';
       const size = clamp(num('textSize', 300), 40, 420);
       const weight = ['400', '600', '700', '900'].includes(String(o.weight)) ? String(o.weight) : '900';
-      const strokeRatio = clamp(num('strokeRatio', 0.06), 0.02, 0.2);
+      const strokeRatio = clamp(num('strokeRatio', 0.02), 0.005, 0.12);
       const rays = clamp(Math.round(num('rays', 1100)), 120, 1600);
       const maxHits = clamp(Math.round(num('maxHits', 4)), 1, 4);
       const smooth = clamp(num('smooth', 45), 0, 95) / 100;
@@ -361,7 +367,7 @@ export async function activate(context) {
       ctx.strokeStyle = color;
 
       // 先铺字形本体：直接用离屏掩膜等比贴回来，和刺的坐标系严格一致
-      if (o.showGlyph === true) {
+      if (o.showGlyph !== false) {
         const drawW = contour.dim * scale;
         ctx.save();
         ctx.translate(cx, cy);
