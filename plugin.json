@@ -1,10 +1,10 @@
 ﻿{
   "name": "Tatsukini-Neon-Text-Spectrum",
   "id": "tatsukini-neon-text-spectrum",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "apiVersion": 2,
   "entry": "index.js",
-  "description": "文字轮廓频谱：文字画成粗描边字形，沿字形边缘长出频谱刺，整段文字由频谱构成；像素块观感，跟随模块尺寸缩放，可复制多份。",
+  "description": "文字轮廓频谱：文字被矢量化为有序轮廓，沿轮廓均匀长出频谱刺，内圈外圈各自成环；不填充字形本体，只由频谱构成，跟随模块尺寸缩放，可复制多份。",
   "author": "Tatsukini",
   "license": "AGPL-3.0-or-later",
   "repository": "https://github.com/Tatsukini/Tatsukini-Neon-Text-Spectrum",

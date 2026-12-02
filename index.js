@@ -299,17 +299,17 @@ export async function activate(context) {
       { key: 'textSize', label: '字号（px）', type: 'range', min: 40, max: 420, step: 4, default: 300, unit: 'px' },
       { key: 'weight', label: '字重', type: 'select', options: [['400', '400 · 常规'], ['600', '600 · 半粗'], ['700', '700 · 粗'], ['900', '900 · 特粗']], default: '900' },
       { key: 'strokeRatio', label: '描边粗细（相对字号）', type: 'range', min: 0.02, max: 0.2, step: 0.005, default: 0.06, unit: '' },
-      { key: 'rays', label: '射线数量（刺的密度）', type: 'range', min: 60, max: 720, step: 10, default: 300, unit: '' },
+      { key: 'rays', label: '射线数量（刺的密度）', type: 'range', min: 120, max: 1200, step: 20, default: 600, unit: '' },
       { key: 'maxHits', label: '每条射线最多取几个圈', type: 'range', min: 1, max: 4, step: 1, default: 4, unit: '' },
-      { key: 'spikeMax', label: '刺长上限（占画布 %）', type: 'range', min: 1, max: 30, step: 1, default: 14, unit: '%' },
+      { key: 'spikeMax', label: '刺长上限（占画布 %）', type: 'range', min: 1, max: 30, step: 1, default: 7, unit: '%' },
       { key: 'spikeFloor', label: '刺底长（占画布 %）', type: 'range', min: 0, max: 6, step: 0.25, default: 1, unit: '%' },
-      { key: 'barWidth', label: '刺宽（占画布 %）', type: 'range', min: 0.4, max: 4, step: 0.1, default: 1.4, unit: '%' },
+      { key: 'barWidth', label: '刺宽（占画布 %）', type: 'range', min: 0.4, max: 4, step: 0.1, default: 1.1, unit: '%' },
       { key: 'smooth', label: '平滑', type: 'range', min: 0, max: 95, step: 1, default: 45, unit: '%' },
       { key: 'rotate', label: '旋转（度）', type: 'range', min: -180, max: 180, step: 1, default: 0, unit: '°' },
       { key: 'alpha', label: '不透明度', type: 'range', min: 10, max: 100, step: 1, default: 96, unit: '%' },
       { key: 'color', label: '刺颜色', type: 'color', default: '#FFFFFF' },
-      { key: 'showGlyph', label: '显示字形本体（实心轮廓）', type: 'toggle', default: true },
-      { key: 'innerSpikes', label: '字腔也长刺', type: 'toggle', default: false },
+      { key: 'showGlyph', label: '额外填充字形本体（默认关闭：只留频谱本身）', type: 'toggle', default: false },
+      { key: 'innerSpikes', label: '内圈（字腔）也长刺', type: 'toggle', default: true },
       { key: 'pixelated', label: '像素块观感（阶梯状）', type: 'toggle', default: true },
     ],
     draw(ctx, mod, body, frame, st) {
@@ -319,7 +319,7 @@ export async function activate(context) {
       const size = clamp(num('textSize', 300), 40, 420);
       const weight = ['400', '600', '700', '900'].includes(String(o.weight)) ? String(o.weight) : '900';
       const strokeRatio = clamp(num('strokeRatio', 0.06), 0.02, 0.2);
-      const rays = clamp(Math.round(num('rays', 300)), 60, 720);
+      const rays = clamp(Math.round(num('rays', 600)), 120, 1200);
       const maxHits = clamp(Math.round(num('maxHits', 4)), 1, 4);
       const smooth = clamp(num('smooth', 45), 0, 95) / 100;
       const rotate = clamp(num('rotate', 0), -180, 180) * Math.PI / 180;
@@ -328,9 +328,9 @@ export async function activate(context) {
       const pixelated = o.pixelated !== false;
 
       const short = Math.min(body.w, body.h);
-      const spikeMax = short * clamp(num('spikeMax', 14), 1, 30) / 100;
+      const spikeMax = short * clamp(num('spikeMax', 7), 1, 30) / 100;
       const spikeFloor = short * clamp(num('spikeFloor', 1), 0, 6) / 100;
-      const barWidth = Math.max(2, short * clamp(num('barWidth', 1.4), 0.4, 4) / 100);
+      const barWidth = Math.max(2, short * clamp(num('barWidth', 1.1), 0.4, 4) / 100);
 
       if (!st.cache) st.cache = {};
       const maskData = buildMask(st.cache, text, size, weight, strokeRatio);
@@ -353,7 +353,7 @@ export async function activate(context) {
       ctx.fillStyle = color;
 
       // 先铺字形本体：直接用离屏掩膜等比贴回来，和刺的坐标系严格一致
-      if (o.showGlyph !== false) {
+      if (o.showGlyph === true) {
         const drawW = contour.dim * scale;
         ctx.save();
         ctx.translate(cx, cy);
