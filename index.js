@@ -1,8 +1,10 @@
-// Copyright (C) 2026 Tatsukini
+﻿// Copyright (C) 2026 Tatsukini
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Tatsukini-Neon-Text-Spectrum — 用文字与数字构成频谱形状。
-// 每个字符是一根「频谱柱」：能量越高，字符越靠后（字母表越靠后的字符 / 越亮的字形）。
+// Tatsukini-Neon-Text-Spectrum — 文字环频谱。
+//
+// 一根中心文字，外圈环绕一圈频谱柱：柱长随能量伸缩，整体跟着模块大小缩放。
+// 模块可以复制多份，每份独立文字、独立配色，互不影响。
 
 const TAU = Math.PI * 2;
 
@@ -10,13 +12,13 @@ const MONO = '"Cascadia Code", "Consolas", "SFMono-Regular", monospace';
 
 function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
 
-/** dB 频谱归一化成 0–1。数组里本来就是 dB，用固定下限比动态归一更稳。 */
+/** dB 频谱归一化成 0–1。频谱本身是 dB，用固定下限比动态归一稳。 */
 function dbToNorm(db, floor = -92) {
   if (!Number.isFinite(db)) return 0;
   return clamp((db - floor) / -floor, 0, 1);
 }
 
-/** 把 bar 索引映射成对数分布的频段索引。 */
+/** 把 bar 索引映射成对数分布的频段索引，低频不至于挤在一起。 */
 function barToBin(bar, bars, binCount) {
   if (binCount <= 1) return 0;
   const low = 1;
@@ -26,103 +28,15 @@ function barToBin(bar, bars, binCount) {
   return clamp(Math.round(low * ratio), 0, binCount - 1);
 }
 
-function pickCharset(mod) {
-  const raw = String(mod.options?.charset || '');
-  const chars = Array.from(raw);
-  return chars.length ? chars : ['0'];
-}
-
-function energyAt(mod, frame, bar, bars, fallback) {
+function energyAt(frame, bar, bars, mirror) {
+  const src = mirror ? Math.min(bar, bars - 1 - bar) : bar;
   const left = frame?.freqL || frame?.freq || null;
   const right = frame?.freqR || null;
-  if (!left || !left.length) return fallback;
-  const bin = barToBin(bar, bars, left.length);
+  if (!left || !left.length) return 0;
+  const bin = barToBin(src, mirror ? Math.ceil(bars / 2) : bars, left.length);
   const l = dbToNorm(left[bin]);
   const r = right && right.length ? dbToNorm(right[bin]) : l;
   return clamp((l + r) * 0.5, 0, 1);
-}
-
-function drawColumns(ctx, mod, body, frame, st, opts) {
-  const bars = opts.bars;
-  const chars = opts.chars;
-  const gap = opts.gap;
-  const fontSize = opts.fontSize;
-  const slot = (body.w - gap * (bars - 1)) / bars;
-  if (slot <= 0.5) return;
-  const valueWidth = Math.max(1, slot * 0.78);
-  const baseY = body.y + body.h;
-  const smooth = opts.smooth;
-  if (!Array.isArray(st.values) || st.values.length !== bars) st.values = new Array(bars).fill(0);
-
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'alphabetic';
-  ctx.font = `600 ${fontSize}px ${MONO}`;
-  for (let bar = 0; bar < bars; bar += 1) {
-    const target = energyAt(mod, frame, bar, bars, 0);
-    st.values[bar] = st.values[bar] + (target - st.values[bar]) * (1 - smooth);
-    const v = st.values[bar];
-    const height = Math.max(fontSize, v * body.h);
-    const count = Math.max(1, Math.floor(height / (fontSize * 0.94)));
-    const x = body.x + bar * (slot + gap) + slot / 2;
-    for (let k = 0; k < count; k += 1) {
-      const norm = count <= 1 ? 1 : k / (count - 1);
-      const index = opts.invert ? Math.floor(norm * (chars.length - 1)) : Math.floor((1 - norm) * (chars.length - 1));
-      let ch = chars[clamp(index, 0, chars.length - 1)];
-      if (opts.shuffle) ch = chars[Math.floor(Math.random() * chars.length)];
-      const y = baseY - k * fontSize * 0.94;
-      const alpha = 0.35 + 0.65 * (1 - norm);
-      ctx.fillStyle = opts.stroke ? null : withAlpha(opts.color, alpha);
-      if (opts.stroke) {
-        ctx.strokeStyle = withAlpha(opts.color, alpha);
-        ctx.lineWidth = Math.max(0.6, fontSize * 0.07);
-        ctx.strokeText(ch, x, y, valueWidth * 1.6);
-      } else {
-        ctx.fillText(ch, x, y, valueWidth * 1.6);
-      }
-    }
-  }
-}
-
-function drawRing(ctx, mod, body, frame, st, opts) {
-  const bars = opts.bars;
-  const chars = opts.chars;
-  const fontSize = opts.fontSize;
-  const cx = body.x + body.w / 2;
-  const cy = body.y + body.h / 2;
-  const inner = Math.min(body.w, body.h) * 0.26;
-  const outer = Math.min(body.w, body.h) * 0.48;
-  const smooth = opts.smooth;
-  if (!Array.isArray(st.values) || st.values.length !== bars) st.values = new Array(bars).fill(0);
-
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.font = `600 ${fontSize}px ${MONO}`;
-  for (let bar = 0; bar < bars; bar += 1) {
-    const target = energyAt(mod, frame, bar, bars, 0);
-    st.values[bar] = st.values[bar] + (target - st.values[bar]) * (1 - smooth);
-    const v = st.values[bar];
-    const length = Math.max(fontSize, v * (outer - inner));
-    const count = Math.max(1, Math.floor(length / (fontSize * 0.9)));
-    const angle = (bar / bars) * TAU - Math.PI / 2;
-    for (let k = 0; k < count; k += 1) {
-      const radius = inner + k * fontSize * 0.9;
-      const norm = count <= 1 ? 1 : k / (count - 1);
-      const index = opts.invert ? Math.floor(norm * (chars.length - 1)) : Math.floor((1 - norm) * (chars.length - 1));
-      let ch = chars[clamp(index, 0, chars.length - 1)];
-      if (opts.shuffle) ch = chars[Math.floor(Math.random() * chars.length)];
-      const x = cx + Math.cos(angle) * radius;
-      const y = cy + Math.sin(angle) * radius;
-      const alpha = 0.35 + 0.65 * (1 - norm);
-      if (opts.stroke) {
-        ctx.strokeStyle = withAlpha(opts.color, alpha);
-        ctx.lineWidth = Math.max(0.6, fontSize * 0.07);
-        ctx.strokeText(ch, x, y, fontSize * 1.6);
-      } else {
-        ctx.fillStyle = withAlpha(opts.color, alpha);
-        ctx.fillText(ch, x, y, fontSize * 1.6);
-      }
-    }
-  }
 }
 
 function withAlpha(hex, alpha) {
@@ -134,65 +48,149 @@ function withAlpha(hex, alpha) {
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
 }
 
+/** 中心文字：自动缩到环内能放下的字号。 */
+function drawCenterText(ctx, body, opts) {
+  const text = String(opts.text || '').trim();
+  if (!text) return;
+  const cx = body.x + body.w / 2;
+  const cy = body.y + body.h / 2;
+  const limit = Math.max(8, opts.innerRadius * 1.62);
+  let size = opts.textSize;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `${opts.weight} ${size}px ${opts.fontFamily}`;
+  const measured = ctx.measureText(text).width;
+  if (measured > limit) size = Math.max(8, size * (limit / measured));
+  ctx.font = `${opts.weight} ${size}px ${opts.fontFamily}`;
+  if (opts.textGlow) {
+    ctx.shadowColor = withAlpha(opts.textColor, 0.55);
+    ctx.shadowBlur = Math.max(3, size * 0.22);
+  }
+  if (opts.textStroke) {
+    ctx.strokeStyle = opts.textColor;
+    ctx.lineWidth = Math.max(1, size * 0.06);
+    ctx.strokeText(text, cx, cy);
+  } else {
+    ctx.fillStyle = opts.textColor;
+    ctx.fillText(text, cx, cy);
+  }
+  ctx.shadowBlur = 0;
+  ctx.shadowColor = 'transparent';
+}
+
+/** 环绕一圈的频谱柱。 */
+function drawRing(ctx, body, frame, st, opts) {
+  const bars = opts.bars;
+  const cx = body.x + body.w / 2;
+  const cy = body.y + body.h / 2;
+  if (!Array.isArray(st.values) || st.values.length !== bars) st.values = new Array(bars).fill(0);
+
+  // 基线圆环：让人看清「环」的形状，能量低时也不至于空荡。
+  if (opts.baseline) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, opts.innerRadius, 0, TAU);
+    ctx.strokeStyle = withAlpha(opts.color, 0.16);
+    ctx.lineWidth = Math.max(0.7, opts.barWidth * 0.5);
+    ctx.stroke();
+  }
+
+  ctx.lineCap = opts.roundCap ? 'round' : 'butt';
+  ctx.lineWidth = opts.barWidth;
+  const start = -Math.PI / 2 + opts.rotate;
+
+  for (let bar = 0; bar < bars; bar += 1) {
+    const target = energyAt(frame, bar, bars, opts.mirror);
+    st.values[bar] += (target - st.values[bar]) * (1 - opts.smooth);
+    const v = st.values[bar];
+    const len = opts.floorLength + v * opts.maxLength;
+    const angle = start + (bar / bars) * TAU;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    const x1 = cx + cos * opts.innerRadius;
+    const y1 = cy + sin * opts.innerRadius;
+    const x2 = cx + cos * (opts.innerRadius + len);
+    const y2 = cy + sin * (opts.innerRadius + len);
+    const alpha = 0.32 + 0.68 * clamp(v * 1.25, 0, 1);
+    ctx.strokeStyle = opts.gradient
+      ? withAlpha(opts.colorEnd, alpha)
+      : withAlpha(opts.color, alpha);
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    if (opts.gradient) {
+      // 内圈再叠一层主色，形成内冷外热的渐变观感。
+      ctx.strokeStyle = withAlpha(opts.color, alpha * 0.85);
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(cx + cos * (opts.innerRadius + len * 0.45), cy + sin * (opts.innerRadius + len * 0.45));
+      ctx.stroke();
+    }
+  }
+  ctx.lineCap = 'butt';
+}
+
 export async function activate(context) {
   context.registerModule({
     id: 'textSpectrum',
-    name: '文字频谱',
-    code: 'TEXT SPECTRUM',
+    name: '文字环频谱',
+    code: 'TEXT RING SPECTRUM',
     glyph: '文',
-    about: '用文字与数字构成频谱形状：每个字符是一根频谱柱，可竖排或环形排列。字符集、字号、字重、间距、排列方式、颜色、描边、反相与乱序都能调。',
-    w: 640,
-    h: 260,
+    about: '一根中心文字，外圈环绕一圈频谱柱。柱长随能量伸缩，文字与整圈一起跟着模块尺寸缩放；模块可以复制多份，每份文字与配色独立。',
+    w: 620,
+    h: 620,
     category: 'PLUGIN',
-    minW: 220,
-    minH: 120,
+    minW: 180,
+    minH: 180,
     options: [
-      {
-        key: 'charset',
-        label: '字符集',
-        type: 'text',
-        default: '0123456789#@%&$*+=/\\|<>',
-        maxLength: 64,
-      },
-      { key: 'layout', label: '排列方式', type: 'select', options: [['columns', '竖排柱状'], ['ring', '环形']], default: 'columns' },
-      { key: 'bars', label: '频谱柱数量', type: 'range', min: 8, max: 160, step: 1, default: 56, unit: '' },
-      { key: 'fontSize', label: '字号', type: 'range', min: 6, max: 72, step: 1, default: 14, unit: 'px' },
-      { key: 'weight', label: '字重', type: 'select', options: [['300', '300 · 细'], ['400', '400 · 常规'], ['600', '600 · 半粗'], ['700', '700 · 粗'], ['900', '900 · 特粗']], default: '700' },
-      { key: 'gap', label: '柱间距', type: 'range', min: 0, max: 12, step: 0.5, default: 1.5, unit: 'px' },
-      { key: 'smooth', label: '平滑', type: 'range', min: 0, max: 95, step: 1, default: 55, unit: '%' },
-      { key: 'color', label: '字符颜色', type: 'color', default: '#FFFFFF' },
-      { key: 'stroke', label: '描边（不填充）', type: 'toggle', default: false },
-      { key: 'invert', label: '反相字符', type: 'toggle', default: false },
-      { key: 'shuffle', label: '乱序字符', type: 'toggle', default: false },
+      { key: 'text', label: '中心文字', type: 'text', default: 'NEON', maxLength: 24 },
+      { key: 'textSize', label: '文字字号（px）', type: 'range', min: 10, max: 220, step: 2, default: 96, unit: 'px' },
+      { key: 'weight', label: '文字字重', type: 'select', options: [['300', '300 · 细'], ['400', '400 · 常规'], ['600', '600 · 半粗'], ['700', '700 · 粗'], ['900', '900 · 特粗']], default: '700' },
+      { key: 'bars', label: '频谱柱数量', type: 'range', min: 12, max: 240, step: 1, default: 96, unit: '' },
+      { key: 'ringRadius', label: '环半径（占半边长 %）', type: 'range', min: 30, max: 96, step: 1, default: 62, unit: '%' },
+      { key: 'maxLength', label: '柱长上限（占半边长 %）', type: 'range', min: 2, max: 45, step: 1, default: 22, unit: '%' },
+      { key: 'floorLength', label: '柱底长（占半边长 %）', type: 'range', min: 0, max: 12, step: 0.5, default: 2, unit: '%' },
+      { key: 'barWidth', label: '柱宽（占半边长 %）', type: 'range', min: 0.2, max: 3, step: 0.1, default: 0.8, unit: '%' },
+      { key: 'rotate', label: '起始角度（度）', type: 'range', min: -180, max: 180, step: 1, default: 0, unit: '°' },
+      { key: 'smooth', label: '平滑', type: 'range', min: 0, max: 95, step: 1, default: 62, unit: '%' },
+      { key: 'color', label: '主色', type: 'color', default: '#FF4F8B' },
+      { key: 'colorEnd', label: '渐变外色', type: 'color', default: '#7FE7FF' },
+      { key: 'gradient', label: '内冷外热渐变', type: 'toggle', default: true },
+      { key: 'mirror', label: '左右对称', type: 'toggle', default: true },
+      { key: 'baseline', label: '显示基线圆环', type: 'toggle', default: true },
+      { key: 'roundCap', label: '柱端圆头', type: 'toggle', default: true },
+      { key: 'textColor', label: '文字颜色', type: 'color', default: '#FFFFFF' },
+      { key: 'textGlow', label: '文字发光', type: 'toggle', default: true },
+      { key: 'textStroke', label: '文字描边（不填充）', type: 'toggle', default: false },
     ],
     draw(ctx, mod, body, frame, st) {
-      const bars = clamp(Math.round(Number(mod.options?.bars ?? 56)), 8, 160);
+      const half = Math.min(body.w, body.h) / 2;
+      const o = mod.options || {};
+      const num = (key, fallback) => (Number.isFinite(Number(o[key])) ? Number(o[key]) : fallback);
       const opts = {
-        bars,
-        chars: pickCharset(mod),
-        layout: mod.options?.layout === 'ring' ? 'ring' : 'columns',
-        fontSize: clamp(Number(mod.options?.fontSize ?? 14), 6, 72),
-        gap: clamp(Number(mod.options?.gap ?? 1.5), 0, 12),
-        smooth: clamp(Number(mod.options?.smooth ?? 55), 0, 95) / 100,
-        color: typeof mod.options?.color === 'string' && mod.options.color ? mod.options.color : '#FFFFFF',
-        stroke: mod.options?.stroke === true,
-        invert: mod.options?.invert === true,
-        shuffle: mod.options?.shuffle === true,
+        text: String(o.text ?? 'NEON'),
+        textSize: clamp(num('textSize', 96), 10, 220),
+        weight: ['300', '400', '600', '700', '900'].includes(String(o.weight)) ? String(o.weight) : '700',
+        fontFamily: `"Cascadia Code", ${MONO}`,
+        bars: clamp(Math.round(num('bars', 96)), 12, 240),
+        innerRadius: half * clamp(num('ringRadius', 62), 30, 96) / 100,
+        maxLength: half * clamp(num('maxLength', 22), 2, 45) / 100,
+        floorLength: half * clamp(num('floorLength', 2), 0, 12) / 100,
+        barWidth: Math.max(0.8, half * clamp(num('barWidth', 0.8), 0.2, 3) / 100),
+        rotate: clamp(num('rotate', 0), -180, 180) * Math.PI / 180,
+        smooth: clamp(num('smooth', 62), 0, 95) / 100,
+        color: typeof o.color === 'string' && o.color ? o.color : '#FF4F8B',
+        colorEnd: typeof o.colorEnd === 'string' && o.colorEnd ? o.colorEnd : '#7FE7FF',
+        gradient: o.gradient !== false,
+        mirror: o.mirror !== false,
+        baseline: o.baseline !== false,
+        roundCap: o.roundCap !== false,
+        textColor: typeof o.textColor === 'string' && o.textColor ? o.textColor : '#FFFFFF',
+        textGlow: o.textGlow !== false,
+        textStroke: o.textStroke === true,
       };
-      const weight = ['300', '400', '600', '700', '900'].includes(String(mod.options?.weight)) ? String(mod.options.weight) : '700';
-      // 字重通过临时覆盖 ctx.font 生效，画之前存一份完整字体串。
-      const applyWeight = () => { ctx.font = `${weight} ${opts.fontSize}px ${MONO}`; };
-      const originalFillText = ctx.fillText;
-      const originalStrokeText = ctx.strokeText;
-      ctx.fillText = function (text, x, y, maxWidth) { applyWeight(); return originalFillText.call(ctx, text, x, y, maxWidth); };
-      ctx.strokeText = function (text, x, y, maxWidth) { applyWeight(); return originalStrokeText.call(ctx, text, x, y, maxWidth); };
-      try {
-        if (opts.layout === 'ring') drawRing(ctx, mod, body, frame, st, opts);
-        else drawColumns(ctx, mod, body, frame, st, opts);
-      } finally {
-        ctx.fillText = originalFillText;
-        ctx.strokeText = originalStrokeText;
-      }
+      drawRing(ctx, body, frame, st, opts);
+      drawCenterText(ctx, body, opts);
     },
   });
 }
