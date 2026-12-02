@@ -1,10 +1,12 @@
 ﻿// Copyright (C) 2026 Tatsukini
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
-// Tatsukini-Neon-Text-Spectrum — 文字环波形频谱。
+// Tatsukini-Neon-Text-Spectrum — 文字轮廓频谱。
 //
-// 一根中心文字，外面绕一条闭合的波形曲线：曲线半径随频段能量起伏，
-// 是一整条连续的波，不是一根根柱子。整体跟着模块大小缩放，可复制多份。
+// 文字先被画成粗描边字形，然后沿着字形边缘取采样点，
+// 每个点沿法线长出一根频谱刺：长度随频段能量伸缩。
+// 结果就是「文字本身由频谱构成」，区块化、像素感的观感。
+// 整体跟随模块尺寸缩放，可复制多份。
 
 const TAU = Math.PI * 2;
 
@@ -17,15 +19,13 @@ function dbToNorm(db, floor = -92) {
   return clamp((db - floor) / -floor, 0, 1);
 }
 
-/**
- * 按对数频段取能量，bin 之间做线性插值 —— 直接取整会让波形出现台阶，
- * 连续插值才是「一条波」而不是「一串柱」。
- */
-function energyAt(frame, t, mirror) {
+/** 按角度取频谱能量，bin 之间线性插值，刺与刺之间才不会跳变。 */
+function energyAtAngle(frame, angle) {
   const left = frame?.freqL || frame?.freq || null;
   const right = frame?.freqR || null;
   if (!left || !left.length) return 0;
-  const pos = clamp(mirror ? (t > 0.5 ? (1 - t) * 2 : t * 2) : t, 0, 1);
+  const t = ((angle / TAU) + 0.5 + 2) % 1;
+  const pos = clamp(t, 0, 1);
   const low = 1;
   const high = Math.max(low + 1, Math.floor(left.length * 0.62));
   const at = low * Math.pow(high / low, pos);
@@ -42,190 +42,196 @@ function energyAt(frame, t, mirror) {
   return clamp((l + r) * 0.5, 0, 1);
 }
 
-function withAlpha(hex, alpha) {
-  const a = clamp(Number(alpha), 0, 1);
-  const s = String(hex || '#ffffff').replace('#', '').trim();
-  const rgb = s.length === 3 ? s.split('').map((c) => c + c).join('') : s.slice(0, 6);
-  if (a >= 0.999) return `#${rgb.toUpperCase()}`;
-  const n = parseInt(rgb.padEnd(6, '0'), 16);
-  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
-}
+/**
+ * 把文字画进离屏画布、抽边缘、用 Sobel 求法线。
+ * 只在参数变化时重算，逐帧复用缓存。
+ */
+function buildOutline(cache, text, size, weight, strokeRatio, sampleStep) {
+  const key = `${text}|${Math.round(size)}|${weight}|${strokeRatio}|${sampleStep}`;
+  if (cache.key === key) return cache.data;
 
-function drawCenterText(ctx, body, opts) {
-  const text = String(opts.text || '').trim();
-  if (!text) return;
-  const cx = body.x + body.w / 2;
-  const cy = body.y + body.h / 2;
-  const limit = Math.max(8, opts.innerRadius * 1.6);
-  let size = opts.textSize;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.font = `${opts.weight} ${size}px ${opts.fontFamily}`;
-  const measured = ctx.measureText(text).width;
-  if (measured > limit) size = Math.max(8, size * (limit / measured));
-  ctx.font = `${opts.weight} ${size}px ${opts.fontFamily}`;
-  if (opts.textGlow) {
-    ctx.shadowColor = withAlpha(opts.textColor, 0.55);
-    ctx.shadowBlur = Math.max(3, size * 0.22);
-  }
-  if (opts.textStroke) {
-    ctx.strokeStyle = opts.textColor;
-    ctx.lineWidth = Math.max(1, size * 0.06);
-    ctx.strokeText(text, cx, cy);
-  } else {
-    ctx.fillStyle = opts.textColor;
-    ctx.fillText(text, cx, cy);
-  }
-  ctx.shadowBlur = 0;
-  ctx.shadowColor = 'transparent';
-}
+  const dim = Math.max(96, Math.min(1024, Math.round(size * 1.9)));
+  const canvas = document.createElement('canvas');
+  canvas.width = dim;
+  canvas.height = dim;
+  const g = canvas.getContext('2d', { willReadFrequently: true });
+  g.clearRect(0, 0, dim, dim);
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.font = `${weight} ${size}px "Cascadia Code", ${MONO}`;
+  g.lineJoin = 'miter';
+  g.lineWidth = Math.max(1, size * strokeRatio);
+  g.strokeStyle = '#fff';
+  g.strokeText(text, dim / 2, dim / 2);
+  g.fillStyle = '#fff';
+  g.fillText(text, dim / 2, dim / 2);
 
-/** 闭合波形环：围绕中心文字画一条半径随能量起伏的连续曲线。 */
-function drawWaveRing(ctx, body, frame, st, opts) {
-  const cx = body.x + body.w / 2;
-  const cy = body.y + body.h / 2;
-  const n = opts.resolution;
-  if (!Array.isArray(st.wave) || st.wave.length !== n) st.wave = new Array(n).fill(0);
+  const img = g.getImageData(0, 0, dim, dim).data;
+  const mask = new Uint8Array(dim * dim);
+  for (let i = 0; i < dim * dim; i += 1) mask[i] = img[i * 4 + 3] > 120 ? 1 : 0;
 
-  for (let i = 0; i < n; i += 1) {
-    const target = energyAt(frame, i / n, opts.mirror);
-    st.wave[i] += (target - st.wave[i]) * (1 - opts.smooth);
-  }
-
-  // 空间低通：相邻采样点抹匀，波形才顺滑
-  const radius = new Array(n);
-  const spread = opts.softness;
-  for (let i = 0; i < n; i += 1) {
-    let sum = 0;
-    let weight = 0;
-    for (let k = -spread; k <= spread; k += 1) {
-      const w = 1 - Math.abs(k) / (spread + 1);
-      sum += st.wave[(i + k + n * 2) % n] * w;
-      weight += w;
+  const at = (x, y) => (x < 0 || y < 0 || x >= dim || y >= dim ? 0 : mask[y * dim + x]);
+  const points = [];
+  const step = Math.max(1, Math.round(sampleStep));
+  for (let y = 1; y < dim - 1; y += step) {
+    for (let x = 1; x < dim - 1; x += step) {
+      if (!at(x, y)) continue;
+      if (at(x - 1, y) && at(x + 1, y) && at(x, y - 1) && at(x, y + 1)) continue;
+      const gx = -at(x - 1, y - 1) - 2 * at(x - 1, y) - at(x - 1, y + 1)
+        + at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1);
+      const gy = -at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1)
+        + at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1);
+      const len = Math.hypot(gx, gy);
+      if (len < 1e-4) continue;
+      // 梯度指向字形内部，取反得到朝外的法线
+      const nx = -gx / len;
+      const ny = -gy / len;
+      const dx = (x - dim / 2) / (dim / 2);
+      const dy = (y - dim / 2) / (dim / 2);
+      points.push({
+        x: x / dim - 0.5,
+        y: y / dim - 0.5,
+        nx,
+        ny,
+        angle: Math.atan2(dy, dx),
+      });
     }
-    const v = clamp(sum / weight, 0, 1);
-    radius[i] = opts.innerRadius + opts.floorLength + v * opts.amplitude;
   }
 
-  const points = radius.map((r, i) => {
-    const angle = -Math.PI / 2 + opts.rotate + (i / n) * TAU;
-    return [cx + Math.cos(angle) * r, cy + Math.sin(angle) * r];
-  });
-
-  const tracePath = () => {
-    ctx.beginPath();
-    ctx.moveTo(points[0][0], points[0][1]);
-    for (let i = 1; i < points.length; i += 1) {
-      const prev = points[i - 1];
-      const cur = points[i];
-      ctx.quadraticCurveTo(prev[0], prev[1], (prev[0] + cur[0]) / 2, (prev[1] + cur[1]) / 2);
-    }
-    const last = points[points.length - 1];
-    ctx.quadraticCurveTo(last[0], last[1], (last[0] + points[0][0]) / 2, (last[1] + points[0][1]) / 2);
-    ctx.closePath();
-  };
-
-  if (opts.fill) {
-    // 只填「基线圆 → 波形」之间那圈带状区域，不是整块实心圆
-    const outer = opts.innerRadius + opts.floorLength + opts.amplitude;
-    const grad = ctx.createRadialGradient(cx, cy, Math.max(1, opts.innerRadius), cx, cy, outer);
-    grad.addColorStop(0, withAlpha(opts.color, opts.fillAlpha * 0.35));
-    grad.addColorStop(1, withAlpha(opts.colorEnd, opts.fillAlpha));
-    ctx.save();
-    tracePath();
-    ctx.arc(cx, cy, opts.innerRadius, 0, TAU, true);
-    ctx.fillStyle = grad;
-    ctx.fill('evenodd');
-    ctx.restore();
+  // 按字形实际外框归一化：文字要撑满模块，而不是按画布尺寸缩水
+  let minX = 1, maxX = -1, minY = 1, maxY = -1;
+  for (const p of points) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
   }
-
-  tracePath();
-  ctx.lineJoin = 'round';
-  ctx.lineCap = 'round';
-  ctx.lineWidth = opts.lineWidth;
-  if (opts.glow) {
-    ctx.shadowColor = withAlpha(opts.color, 0.7);
-    ctx.shadowBlur = Math.max(4, opts.lineWidth * 3.2);
-  }
-  ctx.strokeStyle = withAlpha(opts.colorEnd, 0.95);
-  ctx.stroke();
-  ctx.shadowBlur = 0;
-  ctx.shadowColor = 'transparent';
-
-  if (opts.baseline) {
-    ctx.beginPath();
-    ctx.arc(cx, cy, opts.innerRadius, 0, TAU);
-    ctx.strokeStyle = withAlpha(opts.color, 0.16);
-    ctx.lineWidth = Math.max(0.7, opts.lineWidth * 0.5);
-    ctx.stroke();
-  }
+  const spanX = Math.max(1e-3, maxX - minX);
+  const spanY = Math.max(1e-3, maxY - minY);
+  const fit = Math.max(spanX, spanY);
+  const centerX = (minX + maxX) / 2;
+  const centerY = (minY + maxY) / 2;
+  const data = { points, dim, spanX, spanY, fit, centerX, centerY };
+  cache.key = key;
+  cache.data = data;
+  return data;
 }
 
 export async function activate(context) {
   context.registerModule({
     id: 'textSpectrum',
-    name: '文字环波形频谱',
-    code: 'TEXT RING WAVE',
+    name: '文字轮廓频谱',
+    code: 'TEXT OUTLINE SPECTRUM',
     glyph: '文',
-    about: '一根中心文字，外面绕一条闭合的波形频谱：曲线半径随频段能量起伏，是一条连续的波而不是柱状条。整体跟随模块尺寸缩放，可复制多份。',
+    about: '文字被画成粗描边字形，边缘每隔几个像素长出一根频谱刺，刺长随频段能量伸缩 —— 整段文字由频谱构成。像素块化的观感，整体跟随模块尺寸缩放，可复制多份。',
     w: 620,
     h: 620,
     category: 'PLUGIN',
-    minW: 180,
-    minH: 180,
+    minW: 160,
+    minH: 160,
     options: [
-      { key: 'text', label: '中心文字', type: 'text', default: 'NEON', maxLength: 24 },
-      { key: 'textSize', label: '文字字号（px）', type: 'range', min: 10, max: 220, step: 2, default: 96, unit: 'px' },
-      { key: 'weight', label: '文字字重', type: 'select', options: [['300', '300 · 细'], ['400', '400 · 常规'], ['600', '600 · 半粗'], ['700', '700 · 粗'], ['900', '900 · 特粗']], default: '700' },
-      { key: 'ringRadius', label: '环半径（占半边长 %）', type: 'range', min: 20, max: 95, step: 1, default: 58, unit: '%' },
-      { key: 'amplitude', label: '波幅（占半边长 %）', type: 'range', min: 2, max: 40, step: 1, default: 18, unit: '%' },
-      { key: 'floorLength', label: '波底（占半边长 %）', type: 'range', min: 0, max: 10, step: 0.5, default: 1, unit: '%' },
-      { key: 'resolution', label: '采样点数', type: 'range', min: 60, max: 720, step: 20, default: 260, unit: '' },
-      { key: 'softness', label: '柔化（相邻点抹匀）', type: 'range', min: 0, max: 12, step: 1, default: 4, unit: '' },
-      { key: 'smooth', label: '平滑（时间方向）', type: 'range', min: 0, max: 95, step: 1, default: 55, unit: '%' },
-      { key: 'lineWidth', label: '线宽（占半边长 %）', type: 'range', min: 0.2, max: 4, step: 0.1, default: 0.9, unit: '%' },
-      { key: 'rotate', label: '起始角度（度）', type: 'range', min: -180, max: 180, step: 1, default: 0, unit: '°' },
-      { key: 'color', label: '主色', type: 'color', default: '#7FE7FF' },
-      { key: 'colorEnd', label: '外沿色', type: 'color', default: '#FF4F8B' },
-      { key: 'glow', label: '外发光', type: 'toggle', default: true },
-      { key: 'fill', label: '填充到基线', type: 'toggle', default: true },
-      { key: 'fillAlpha', label: '填充浓度', type: 'range', min: 0, max: 60, step: 1, default: 18, unit: '%' },
-      { key: 'mirror', label: '左右对称', type: 'toggle', default: true },
-      { key: 'baseline', label: '显示基线圆环', type: 'toggle', default: true },
-      { key: 'textColor', label: '文字颜色', type: 'color', default: '#FFFFFF' },
-      { key: 'textGlow', label: '文字发光', type: 'toggle', default: true },
-      { key: 'textStroke', label: '文字描边（不填充）', type: 'toggle', default: false },
+      { key: 'text', label: '文字', type: 'text', default: '0', maxLength: 16 },
+      { key: 'textSize', label: '字号（px）', type: 'range', min: 40, max: 420, step: 4, default: 300, unit: 'px' },
+      { key: 'weight', label: '字重', type: 'select', options: [['400', '400 · 常规'], ['600', '600 · 半粗'], ['700', '700 · 粗'], ['900', '900 · 特粗']], default: '900' },
+      { key: 'strokeRatio', label: '描边粗细（相对字号）', type: 'range', min: 0.01, max: 0.16, step: 0.005, default: 0.10, unit: '' },
+      { key: 'sampleStep', label: '采样步长（px，越小越密）', type: 'range', min: 1, max: 12, step: 1, default: 2, unit: 'px' },
+      { key: 'spikeMax', label: '刺长上限（占画布 %）', type: 'range', min: 1, max: 30, step: 1, default: 12, unit: '%' },
+      { key: 'spikeFloor', label: '刺底长（占画布 %）', type: 'range', min: 0, max: 6, step: 0.25, default: 0.5, unit: '%' },
+      { key: 'barWidth', label: '刺宽（占画布 %）', type: 'range', min: 0.4, max: 4, step: 0.1, default: 1.4, unit: '%' },
+      { key: 'smooth', label: '平滑', type: 'range', min: 0, max: 95, step: 1, default: 55, unit: '%' },
+      { key: 'rotate', label: '旋转（度）', type: 'range', min: -180, max: 180, step: 1, default: 0, unit: '°' },
+      { key: 'alpha', label: '不透明度', type: 'range', min: 10, max: 100, step: 1, default: 96, unit: '%' },
+      { key: 'color', label: '刺颜色', type: 'color', default: '#FFFFFF' },
+      { key: 'fillGlyph', label: '同时填充字形', type: 'toggle', default: false },
+      { key: 'pixelated', label: '像素块观感（阶梯状）', type: 'toggle', default: true },
     ],
     draw(ctx, mod, body, frame, st) {
-      const half = Math.min(body.w, body.h) / 2;
       const o = mod.options || {};
       const num = (key, fallback) => (Number.isFinite(Number(o[key])) ? Number(o[key]) : fallback);
-      const opts = {
-        text: String(o.text ?? 'NEON'),
-        textSize: clamp(num('textSize', 96), 10, 220),
-        weight: ['300', '400', '600', '700', '900'].includes(String(o.weight)) ? String(o.weight) : '700',
-        fontFamily: `"Cascadia Code", ${MONO}`,
-        innerRadius: half * clamp(num('ringRadius', 58), 20, 95) / 100,
-        amplitude: half * clamp(num('amplitude', 18), 2, 40) / 100,
-        floorLength: half * clamp(num('floorLength', 1), 0, 10) / 100,
-        resolution: clamp(Math.round(num('resolution', 260)), 60, 720),
-        softness: clamp(Math.round(num('softness', 4)), 0, 12),
-        smooth: clamp(num('smooth', 55), 0, 95) / 100,
-        lineWidth: Math.max(0.8, half * clamp(num('lineWidth', 0.9), 0.2, 4) / 100),
-        rotate: clamp(num('rotate', 0), -180, 180) * Math.PI / 180,
-        color: typeof o.color === 'string' && o.color ? o.color : '#7FE7FF',
-        colorEnd: typeof o.colorEnd === 'string' && o.colorEnd ? o.colorEnd : '#FF4F8B',
-        glow: o.glow !== false,
-        fill: o.fill !== false,
-        fillAlpha: clamp(num('fillAlpha', 18), 0, 60) / 100,
-        mirror: o.mirror !== false,
-        baseline: o.baseline !== false,
-        textColor: typeof o.textColor === 'string' && o.textColor ? o.textColor : '#FFFFFF',
-        textGlow: o.textGlow !== false,
-        textStroke: o.textStroke === true,
-      };
-      drawWaveRing(ctx, body, frame, st, opts);
-      drawCenterText(ctx, body, opts);
+      const text = String(o.text ?? '0').slice(0, 16) || '0';
+      const size = clamp(num('textSize', 300), 40, 420);
+      const weight = ['400', '600', '700', '900'].includes(String(o.weight)) ? String(o.weight) : '900';
+      const strokeRatio = clamp(num('strokeRatio', 0.10), 0.01, 0.16);
+      const sampleStep = clamp(Math.round(num('sampleStep', 2)), 1, 12);
+      const smooth = clamp(num('smooth', 55), 0, 95) / 100;
+      const rotate = clamp(num('rotate', 0), -180, 180) * Math.PI / 180;
+      const color = typeof o.color === 'string' && o.color ? o.color : '#FFFFFF';
+      const alpha = clamp(num('alpha', 96), 10, 100) / 100;
+      const pixelated = o.pixelated !== false;
+
+      const short = Math.min(body.w, body.h);
+      const spikeMax = short * clamp(num('spikeMax', 12), 1, 30) / 100;
+      const spikeFloor = short * clamp(num('spikeFloor', 0.5), 0, 6) / 100;
+      const barWidth = Math.max(2, short * clamp(num('barWidth', 1.4), 0.4, 4) / 100);
+
+      if (!st.cache) st.cache = {};
+      const outline = buildOutline(st.cache, text, size, weight, strokeRatio, sampleStep);
+      if (!outline.points.length) return;
+
+      const cx = body.x + body.w / 2;
+      const cy = body.y + body.h / 2;
+      const scale = short * 0.70;
+      const cosR = Math.cos(rotate);
+      const sinR = Math.sin(rotate);
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = color;
+
+      if (!st.values || st.values.length !== outline.points.length) {
+        st.values = new Float32Array(outline.points.length);
+      }
+      const values = st.values;
+
+      for (let i = 0; i < outline.points.length; i += 1) {
+        const p = outline.points[i];
+        const target = energyAtAngle(frame, p.angle);
+        values[i] += (target - values[i]) * (1 - smooth);
+        const v = values[i];
+        const len = spikeFloor + v * spikeMax;
+
+        // 文字局部坐标 → 舞台坐标（按字形外框撑满模块，含旋转）
+        const px = ((p.x - outline.centerX) / outline.fit) * scale;
+        const py = ((p.y - outline.centerY) / outline.fit) * scale;
+        const rx = px * cosR - py * sinR;
+        const ry = px * sinR + py * cosR;
+        const nx = p.nx * cosR - p.ny * sinR;
+        const ny = p.nx * sinR + p.ny * cosR;
+
+        const startX = cx + rx;
+        const startY = cy + ry;
+
+        if (pixelated) {
+          // 沿法线铺一串小方块，形成阶梯状的像素块
+          const blocks = Math.max(1, Math.round(len / (barWidth * 1.15)));
+          const stepLen = len / blocks;
+          const w = Math.max(2, Math.round(barWidth));
+          for (let k = 0; k < blocks; k += 1) {
+            const t0 = k * stepLen;
+            const bx = startX + nx * (t0 + stepLen / 2);
+            const by = startY + ny * (t0 + stepLen / 2);
+            ctx.fillRect(Math.round(bx - w / 2), Math.round(by - w / 2), w, w);
+          }
+        } else {
+          ctx.lineWidth = barWidth;
+          ctx.lineCap = 'butt';
+          ctx.strokeStyle = color;
+          ctx.beginPath();
+          ctx.moveTo(startX, startY);
+          ctx.lineTo(startX + nx * len, startY + ny * len);
+          ctx.stroke();
+        }
+      }
+
+      if (o.fillGlyph === true) {
+        ctx.globalAlpha = alpha * 0.18;
+        ctx.font = `${weight} ${size * (scale / outline.dim)}px "Cascadia Code", ${MONO}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, cx, cy);
+      }
+
+      ctx.restore();
     },
   });
 }
