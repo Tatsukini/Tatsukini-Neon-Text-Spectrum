@@ -1,4 +1,4 @@
-﻿// Copyright (C) 2026 Tatsukini
+// Copyright (C) 2026 Tatsukini
 // SPDX-License-Identifier: AGPL-3.0-or-later
 //
 // Tatsukini-Neon-Text-Spectrum — 文字轮廓频谱。
@@ -230,7 +230,7 @@ function buildContour(cache, maskData, rays, maxHits) {
     return mask[(y | 0) * dim + (x | 0)];
   };
 
-  // 面积最大的环是外轮廓，其余是字腔
+  // 按面积排序：第一个是外轮廓，第二个是字腔；其余都是碎片，丢掉
   const areas = loops.map((loop) => {
     let area = 0;
     for (let k = 0; k < loop.length; k += 1) {
@@ -240,15 +240,23 @@ function buildContour(cache, maskData, rays, maxHits) {
     }
     return Math.abs(area) / 2;
   });
-  const outerIndex = areas.indexOf(Math.max(...areas, 0));
+  const order = areas
+    .map((area, index) => ({ area, index }))
+    .sort((a, b) => b.area - a.area);
+  const maxArea = order.length ? order[0].area : 0;
+  // 只保留足够大的环：默认最多两圈（外轮廓 + 字腔），太小的一律当噪点
+  const keep = order
+    .filter((item) => item.area >= Math.max(1, maxArea * 0.04))
+    .slice(0, 2)
+    .map((item) => item.index);
+  const outerIndex = keep.length ? keep[0] : -1;
 
   const points = [];
-  const perLoop = Math.max(48, Math.round(rays / Math.max(1, Math.min(loops.length, 4))));
-  loops.forEach((loop, li) => {
-    if (li > 3) return;
-    const sampled = resampleLoop(loop, perLoop);
+  const perLoop = Math.max(48, Math.round(rays / Math.max(1, keep.length)));
+  keep.forEach((loopIndex) => {
+    const sampled = resampleLoop(loops[loopIndex], perLoop);
     if (!sampled.length) return;
-    const isOuter = li === outerIndex;
+    const isOuter = loopIndex === outerIndex;
     for (let k = 0; k < sampled.length; k += 1) {
       const prev = sampled[(k - 1 + sampled.length) % sampled.length];
       const next = sampled[(k + 1) % sampled.length];
