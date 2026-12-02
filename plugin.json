@@ -1,0 +1,13 @@
+{
+  "name": "Tatsukini-Neon-Text-Spectrum",
+  "id": "tatsukini-neon-text-spectrum",
+  "version": "1.0.0",
+  "apiVersion": 2,
+  "entry": "index.js",
+  "description": "用文字与数字构成频谱形状的 NEON//SCOPE 模块：每个字符是一根频谱柱，可竖排或环形排列。",
+  "author": "Tatsukini",
+  "license": "AGPL-3.0-or-later",
+  "repository": "https://github.com/Tatsukini/Tatsukini-Neon-Text-Spectrum",
+  "permissions": ["modules"],
+  "keywords": ["visualizer", "spectrum", "text", "phonk"]
+}
