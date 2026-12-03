@@ -331,6 +331,9 @@ export async function activate(context) {
       { key: 'innerWidthScale', label: '内圈柱粗（外圈的 %）', type: 'range', min: 0, max: 200, step: 5, default: 80, unit: '%' },
       { key: 'innerColor', label: '内圈颜色（空 = 跟随主色）', type: 'color', default: '#FF9FCF' },
       { key: 'repeat', label: '频谱重复段数（围着字形铺几遍）', type: 'range', min: 1, max: 24, step: 1, default: 6, unit: '' },
+      { key: 'beatChroma', label: '随节奏的色差震动', type: 'toggle', default: false },
+      { key: 'chromaAmount', label: '色差偏移（占画布 %）', type: 'range', min: 0, max: 8, step: 0.5, default: 2, unit: '%' },
+      { key: 'chromaRotate', label: '随节奏转动幅度（度）', type: 'range', min: 0, max: 30, step: 1, default: 8, unit: '°' },
     ],
     draw(ctx, mod, body, frame, st) {
       const o = mod.options || {};
@@ -360,8 +363,6 @@ export async function activate(context) {
       const cx = body.x + body.w / 2;
       const cy = body.y + body.h / 2;
       const scale = (short * 0.35) / Math.max(1, contour.span);
-      const cosR = Math.cos(rotate);
-      const sinR = Math.sin(rotate);
 
       const norm = makeNormalizer(frame?.freqL || frame?.freq || []);
       if (!st.values || st.values.length !== points.length) st.values = new Float32Array(points.length);
@@ -390,35 +391,65 @@ export async function activate(context) {
       // 把一段频谱重复铺满整条轮廓：repeat 段一模一样的频谱围着字形转
       const repeat = Math.max(1, Math.round(num('repeat', 6)));
       const barWidthPx = Math.max(1, barWidth);
-      for (let i = 0; i < points.length; i += 1) {
-        const p = points[i];
-        if (!innerSpikes && !p.outer) continue;
-        const tRepeat = ((p.t * repeat) % 1 + 1) % 1;
-        const target = energyAt(frame, tRepeat, norm);
-        values[i] += (target - values[i]) * (1 - smooth);
-        const v = values[i];
-        const cap = p.outer ? spikeMax : Math.min(spikeMax, p.loopRadius * 1.1);
-        const len = spikeFloor + ((v * cap * (p.outer ? 1 : innerLengthScale)) || 0);
 
-        const px = p.x * scale;
-        const py = p.y * scale;
-        const rx = px * cosR - py * sinR;
-        const ry = px * sinR + py * cosR;
-        const nx = p.nx * cosR - p.ny * sinR;
-        const ny = p.nx * sinR + p.ny * cosR;
-        const startX = cx + rx;
-        const startY = cy + ry;
+      // 随节奏的色差震动：低频 + 响度 + 节拍脉冲 合成一个 0–1 的强度
+      const beatChroma = o.beatChroma === true;
+      const bass = clamp(Number(frame?.low) || 0, 0, 1);
+      const loud = clamp((Number(frame?.rms) || 0) * 3, 0, 1);
+      const pulse = clamp(Number(frame?.beatPulse) || 0, 0, 1);
+      const drive = clamp(bass * 0.55 + loud * 0.25 + pulse * 0.4, 0, 1);
+      const chromaOffset = beatChroma
+        ? short * clamp(num('chromaAmount', 2), 0, 8) / 100 * drive
+        : 0;
+      const chromaWobble = beatChroma
+        ? clamp(num('chromaRotate', 8), 0, 30) * drive * Math.PI / 180
+        : 0;
 
-        // 柱状：一根完整的粗线段，不再是方块堆叠
-        ctx.lineWidth = p.outer ? barWidthPx : Math.max(0.8, barWidthPx * innerWidthScale);
-        if (!p.outer && innerColor) ctx.strokeStyle = innerColor;
-        else if (p.outer) ctx.strokeStyle = color;
-        ctx.lineCap = 'butt';
-        ctx.beginPath();
-        ctx.moveTo(startX, startY);
-        ctx.lineTo(startX + nx * len, startY + ny * len);
-        ctx.stroke();
+      // 整帧额外旋转（随节奏摆动），并把坐标整体转一次
+      const totalRot = rotate + chromaWobble;
+      const cosT = Math.cos(totalRot);
+      const sinT = Math.sin(totalRot);
+
+      const strokeBars = (dx, dy, colorOverride, widthScale) => {
+        for (let i = 0; i < points.length; i += 1) {
+          const p = points[i];
+          if (!innerSpikes && !p.outer) continue;
+          const tRepeat = ((p.t * repeat) % 1 + 1) % 1;
+          const target = energyAt(frame, tRepeat, norm);
+          values[i] += (target - values[i]) * (1 - smooth);
+          const v = values[i];
+          const cap = p.outer ? spikeMax : Math.min(spikeMax, p.loopRadius * 1.1);
+          const len = spikeFloor + ((v * cap * (p.outer ? 1 : innerLengthScale)) || 0);
+
+          const px = p.x * scale;
+          const py = p.y * scale;
+          const rx = px * cosT - py * sinT;
+          const ry = px * sinT + py * cosT;
+          const nx = p.nx * cosT - p.ny * sinT;
+          const ny = p.nx * sinT + p.ny * cosT;
+          const startX = cx + rx + dx;
+          const startY = cy + ry + dy;
+
+          ctx.lineWidth = (p.outer ? barWidthPx : Math.max(0.8, barWidthPx * innerWidthScale)) * widthScale;
+          if (colorOverride) ctx.strokeStyle = colorOverride;
+          else if (!p.outer && innerColor) ctx.strokeStyle = innerColor;
+          else ctx.strokeStyle = color;
+          ctx.lineCap = 'butt';
+          ctx.beginPath();
+          ctx.moveTo(startX, startY);
+          ctx.lineTo(startX + nx * len, startY + ny * len);
+          ctx.stroke();
+        }
+      };
+
+      if (chromaOffset > 0.4) {
+        // 先画两个错位的色通道，再叠主色 —— 就是色差震动的观感
+        ctx.globalCompositeOperation = 'lighter';
+        strokeBars(-chromaOffset, -chromaOffset * 0.6, '#00E5FF', 0.9);
+        strokeBars(chromaOffset, chromaOffset * 0.6, '#FF2D95', 0.9);
+        ctx.globalCompositeOperation = 'source-over';
       }
+      strokeBars(0, 0, null, 1);
       ctx.restore();
     },
   });
