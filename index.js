@@ -314,7 +314,7 @@ export async function activate(context) {
     options: [
       { key: 'text', label: '文字', type: 'text', default: '0', maxLength: 16 },
       { key: 'textSize', label: '字号（px）', type: 'range', min: 40, max: 420, step: 4, default: 300, unit: 'px' },
-      { key: 'weight', label: '字重', type: 'select', options: [['400', '400 · 常规'], ['600', '600 · 半粗'], ['700', '700 · 粗'], ['900', '900 · 特粗']], default: '900' },
+      { key: 'weight', label: '字重', type: 'select', options: [['400', '400 · 常规'], ['600', '600 · 半粗'], ['700', '700 · 粗'], ['900', '900 · 特粗']], default: '400' },
       { key: 'strokeRatio', label: '描边粗细（相对字号）', type: 'range', min: 0.005, max: 0.12, step: 0.005, default: 0.02, unit: '' },
       { key: 'rays', label: '射线数量（刺的密度）', type: 'range', min: 120, max: 1600, step: 20, default: 700, unit: '' },
       { key: 'maxHits', label: '每条射线最多取几个圈', type: 'range', min: 1, max: 4, step: 1, default: 4, unit: '' },
@@ -327,8 +327,8 @@ export async function activate(context) {
       { key: 'color', label: '刺颜色', type: 'color', default: '#FFFFFF' },
       { key: 'showGlyph', label: '填充字形本体（默认关：只留频谱柱）', type: 'toggle', default: false },
       { key: 'innerSpikes', label: '内圈（字腔）也长刺', type: 'toggle', default: true },
-      { key: 'innerLengthScale', label: '内圈柱长（外圈的 %）', type: 'range', min: 0, max: 150, step: 5, default: 45, unit: '%' },
-      { key: 'innerWidthScale', label: '内圈柱粗（外圈的 %）', type: 'range', min: 0, max: 200, step: 5, default: 55, unit: '%' },
+      { key: 'innerLengthScale', label: '内圈柱长（外圈的 %）', type: 'range', min: 0, max: 150, step: 5, default: 70, unit: '%' },
+      { key: 'innerWidthScale', label: '内圈柱粗（外圈的 %）', type: 'range', min: 0, max: 200, step: 5, default: 80, unit: '%' },
       { key: 'innerColor', label: '内圈颜色（空 = 跟随主色）', type: 'color', default: '#FF9FCF' },
       { key: 'repeat', label: '频谱重复段数（围着字形铺几遍）', type: 'range', min: 1, max: 24, step: 1, default: 6, unit: '' },
     ],
@@ -337,7 +337,7 @@ export async function activate(context) {
       const num = (key, fallback) => (Number.isFinite(Number(o[key])) ? Number(o[key]) : fallback);
       const text = String(o.text ?? '0').slice(0, 16) || '0';
       const size = clamp(num('textSize', 300), 40, 420);
-      const weight = ['400', '600', '700', '900'].includes(String(o.weight)) ? String(o.weight) : '900';
+      const weight = ['400', '600', '700', '900'].includes(String(o.weight)) ? String(o.weight) : '400';
       const strokeRatio = clamp(num('strokeRatio', 0.02), 0.005, 0.12);
       const rays = clamp(Math.round(num('rays', 700)), 120, 1600);
       const maxHits = clamp(Math.round(num('maxHits', 4)), 1, 4);
@@ -384,8 +384,8 @@ export async function activate(context) {
       const outerRing = maxHits - 1;
       const innerSpikes = o.innerSpikes !== false;
       // 内圈（字腔）单独的参数：长度倍率、粗细倍率、颜色，都能独立调
-      const innerLengthScale = clamp(num('innerLengthScale', 45), 0, 150) / 100;
-      const innerWidthScale = clamp(num('innerWidthScale', 55), 0, 200) / 100;
+      const innerLengthScale = clamp(num('innerLengthScale', 70), 0, 150) / 100;
+      const innerWidthScale = clamp(num('innerWidthScale', 80), 0, 200) / 100;
       const innerColor = typeof o.innerColor === 'string' && o.innerColor ? o.innerColor : '';
       // 把一段频谱重复铺满整条轮廓：repeat 段一模一样的频谱围着字形转
       const repeat = Math.max(1, Math.round(num('repeat', 6)));
