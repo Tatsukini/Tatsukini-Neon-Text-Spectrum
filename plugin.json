@@ -1,7 +1,7 @@
 ﻿{
   "name": "Tatsukini-Neon-Text-Spectrum",
   "id": "tatsukini-neon-text-spectrum",
-  "version": "4.2.1",
+  "version": "4.3.0",
   "apiVersion": 2,
   "entry": "index.js",
   "description": "文字轮廓柱状频谱：字形矢量化成有序轮廓，沿轮廓铺满细密的柱状频谱，柱与柱之间留缝可分辨；不填充字形本体，只由频谱柱勾出字形，跟随模块尺寸缩放，可复制多份。",

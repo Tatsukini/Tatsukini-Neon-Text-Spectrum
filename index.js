@@ -327,6 +327,9 @@ export async function activate(context) {
       { key: 'color', label: '刺颜色', type: 'color', default: '#FFFFFF' },
       { key: 'showGlyph', label: '填充字形本体（默认关：只留频谱柱）', type: 'toggle', default: false },
       { key: 'innerSpikes', label: '内圈（字腔）也长刺', type: 'toggle', default: true },
+      { key: 'innerLengthScale', label: '内圈柱长（外圈的 %）', type: 'range', min: 0, max: 150, step: 5, default: 45, unit: '%' },
+      { key: 'innerWidthScale', label: '内圈柱粗（外圈的 %）', type: 'range', min: 0, max: 200, step: 5, default: 55, unit: '%' },
+      { key: 'innerColor', label: '内圈颜色（空 = 跟随主色）', type: 'color', default: '#FF9FCF' },
       { key: 'repeat', label: '频谱重复段数（围着字形铺几遍）', type: 'range', min: 1, max: 24, step: 1, default: 6, unit: '' },
     ],
     draw(ctx, mod, body, frame, st) {
@@ -380,20 +383,22 @@ export async function activate(context) {
       }
       const outerRing = maxHits - 1;
       const innerSpikes = o.innerSpikes !== false;
+      // 内圈（字腔）单独的参数：长度倍率、粗细倍率、颜色，都能独立调
+      const innerLengthScale = clamp(num('innerLengthScale', 45), 0, 150) / 100;
+      const innerWidthScale = clamp(num('innerWidthScale', 55), 0, 200) / 100;
+      const innerColor = typeof o.innerColor === 'string' && o.innerColor ? o.innerColor : '';
       // 把一段频谱重复铺满整条轮廓：repeat 段一模一样的频谱围着字形转
       const repeat = Math.max(1, Math.round(num('repeat', 6)));
       const barWidthPx = Math.max(1, barWidth);
       for (let i = 0; i < points.length; i += 1) {
         const p = points[i];
         if (!innerSpikes && !p.outer) continue;
-        // 非外轮廓（字腔边缘）的柱压短
-        const ringScale = p.outer ? 1 : 0.55;
         const tRepeat = ((p.t * repeat) % 1 + 1) % 1;
         const target = energyAt(frame, tRepeat, norm);
         values[i] += (target - values[i]) * (1 - smooth);
         const v = values[i];
-        const cap = p.outer ? spikeMax : Math.min(spikeMax, p.loopRadius * 0.55);
-        const len = spikeFloor + ((v * cap * ringScale) || 0);
+        const cap = p.outer ? spikeMax : Math.min(spikeMax, p.loopRadius * 1.1);
+        const len = spikeFloor + ((v * cap * (p.outer ? 1 : innerLengthScale)) || 0);
 
         const px = p.x * scale;
         const py = p.y * scale;
@@ -405,7 +410,9 @@ export async function activate(context) {
         const startY = cy + ry;
 
         // 柱状：一根完整的粗线段，不再是方块堆叠
-        ctx.lineWidth = barWidthPx;
+        ctx.lineWidth = p.outer ? barWidthPx : Math.max(0.8, barWidthPx * innerWidthScale);
+        if (!p.outer && innerColor) ctx.strokeStyle = innerColor;
+        else if (p.outer) ctx.strokeStyle = color;
         ctx.lineCap = 'butt';
         ctx.beginPath();
         ctx.moveTo(startX, startY);
