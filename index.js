@@ -333,6 +333,7 @@ export async function activate(context) {
       { key: 'repeat', label: '频谱重复段数（围着字形铺几遍）', type: 'range', min: 1, max: 24, step: 1, default: 6, unit: '' },
       { key: 'beatChroma', label: '随节奏的色差震动', type: 'toggle', default: false },
       { key: 'chromaAmount', label: '色差偏移（占画布 %）', type: 'range', min: 0, max: 8, step: 0.5, default: 2, unit: '%' },
+      { key: 'chromaGate', label: '触发阈值（低频低于此值不触发）', type: 'range', min: 0, max: 90, step: 1, default: 22, unit: '%' },
       { key: 'chromaRotate', label: '随节奏转动幅度（度）', type: 'range', min: 0, max: 30, step: 1, default: 8, unit: '°' },
     ],
     draw(ctx, mod, body, frame, st) {
@@ -394,10 +395,12 @@ export async function activate(context) {
 
       // 随节奏的色差震动：低频 + 响度 + 节拍脉冲 合成一个 0–1 的强度
       const beatChroma = o.beatChroma === true;
+      // 只吃低频（鼓点）。响度先减阈值再拉满，没有鼓点时归零。
       const bass = clamp(Number(frame?.low) || 0, 0, 1);
-      const loud = clamp((Number(frame?.rms) || 0) * 3, 0, 1);
-      const pulse = clamp(Number(frame?.beatPulse) || 0, 0, 1);
-      const drive = clamp(bass * 0.55 + loud * 0.25 + pulse * 0.4, 0, 1);
+      const gate = clamp(num('chromaGate', 22), 0, 90) / 100;
+      const raw = clamp((bass - gate) / Math.max(0.05, 1 - gate), 0, 1);
+      // 0.45 次幂做软膝：轻轻一下就出效果，重鼓更猛，安静时严格为 0
+      const drive = raw <= 0 ? 0 : Math.pow(raw, 0.45);
       const chromaOffset = beatChroma
         ? short * clamp(num('chromaAmount', 2), 0, 8) / 100 * drive
         : 0;
