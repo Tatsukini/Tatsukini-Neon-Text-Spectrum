@@ -1,4 +1,6 @@
-﻿# Tatsukini-Neon-Text-Spectrum
+当前版本需要 Canary 1202_37 或更新版本，插件 API 3。
+
+# Tatsukini-Neon-Text-Spectrum
 
 NEON//SCOPE 的**文字轮廓柱状频谱**：文字的外形由一圈圈频谱柱围出来。
 
