@@ -1,4 +1,8 @@
-当前版本需要 Canary 1202_37 或更新版本，插件 API 3。
+**4.4.3 · 宿主 API 3**
+
+支持 Canary 和升级到 API 3 的 Stable。Stable 1228_01 仍为 API 1，无法安装此版本。最低宿主为 0.1.4 构建 1202_37，能力要求见 [plugin.json](plugin.json)。
+
+Canary 频道需要 1202_37 或更新版本，插件 API 3。
 
 # Tatsukini-Neon-Text-Spectrum
 

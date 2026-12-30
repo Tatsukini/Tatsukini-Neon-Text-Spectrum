@@ -1,7 +1,7 @@
 {
   "name": "Tatsukini-Neon-Text-Spectrum",
   "id": "tatsukini-neon-text-spectrum",
-  "version": "4.4.2",
+  "version": "4.4.3",
   "apiVersion": 3,
   "entry": "index.js",
   "description": "文字轮廓柱状频谱：字形矢量化成有序轮廓，沿轮廓铺满细密柱状频谱；支持内圈独立参数与随节奏的色差震动（低频+响度驱动）。",
@@ -28,7 +28,8 @@
   "icon": "icon.png",
   "compatibility": {
     "channels": [
-      "canary"
+      "canary",
+      "stable"
     ],
     "minVersion": "0.1.4",
     "minBuild": "1202_37",
